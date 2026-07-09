@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>타임 러너: 무한 점프맵</title>
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #000;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            touch-action: none; /* 모바일에서 스크롤 방지 */
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: white;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.5);
+            pointer-events: none;
+        }
+        #score {
+            font-size: 24px;
+            font-weight: bold;
+        }
+        #speed-display {
+            font-size: 16px;
+            margin-top: 5px;
+            color: #FFD700;
+        }
+        #game-over {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            text-align: center;
+            color: white;
+            display: none;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 40px;
+            border-radius: 20px;
+            box-shadow: 0 0 20px rgba(0,0,0,0.5);
+            backdrop-filter: blur(5px);
+        }
+        #game-over h1 {
+            margin: 0 0 20px 0;
+            font-size: 48px;
+            color: #FF4136;
+        }
+        #game-over p {
+            font-size: 24px;
+            margin-bottom: 30px;
+        }
+        button {
+            padding: 15px 30px;
+            font-size: 20px;
+            font-weight: bold;
+            color: white;
+            background: linear-gradient(45deg, #007BFF, #00C6FF);
+            border: none;
+            border-radius: 30px;
+            cursor: pointer;
+            transition: transform 0.2s, box-shadow 0.2s;
+            box-shadow: 0 5px 15px rgba(0, 123, 255, 0.4);
+        }
+        button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 8px 20px rgba(0, 123, 255, 0.6);
+        }
+        button:active {
+            transform: translateY(2px);
+        }
+        #instructions {
+            position: absolute;
+            bottom: 30px;
+            width: 100%;
+            text-align: center;
+            color: rgba(255,255,255,0.7);
+            font-size: 18px;
+            pointer-events: none;
+            text-shadow: 1px 1px 2px rgba(0,0,0,0.8);
+        }
+    </style>
+</head>
+<body>
+    <div id="ui">
+        <div id="score">점수: 0</div>
+        <div id="speed-display">속도: 1.0x</div>
+    </div>
+    
+    <div id="instructions">
+        스페이스바 또는 화면 터치로 점프 (2단 점프 가능)
+    </div>
+
+    <div id="game-over">
+        <h1>게임 오버!</h1>
+        <p id="final-score">최종 점수: 0</p>
+        <button onclick="resetGame()">다시 시작</button>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreEl = document.getElementById('score');
+        const speedEl = document.getElementById('speed-display');
+        const gameOverScreen = document.getElementById('game-over');
+        const finalScoreEl = document.getElementById('final-score');
+        const instructions = document.getElementById('instructions');
+
+        // 캔버스 크기 설정
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        // 게임 상태 변수
+        let score = 0;
+        let baseSpeed = 5;
+        let currentSpeed = baseSpeed;
+        let speedMultiplier = 1;
+        let isGameOver = false;
+        let animationId;
+        
+        // 하늘 그라데이션 색상 팔레트 (시간 흐름에 따라 변화)
+        const skyColors = [
+            { top: {r:135, g:206, b:235}, bottom: {r:224, g:246, b:255} }, // 낮 (Sky Blue)
+            { top: {r:255, g:126, b:95},  bottom: {r:254, g:180, b:123} }, // 노을 (Sunset)
+            { top: {r:11,  g:11,  b:42},  bottom: {r:43,  g:43,  b:82}  }, // 밤 (Night)
+            { top: {r:74,  g:0,   b:224}, bottom: {r:142, g:45,  b:226} }  // 새벽 (Dawn)
+        ];
+
+        // 플레이어 객체
+        const player = {
+            x: 100,
+            y: canvas.height / 2,
+            width: 40,
+            height: 40,
+            velocityY: 0,
+            gravity: 0.6,
+            jumpPower: -12,
+            jumpsLeft: 2,
+            color: '#FFD700'
+        };
+
+        // 발판(플랫폼) 배열
+        let platforms = [];
+        
+        // 초기 발판 생성
+        function initPlatforms() {
+            platforms = [];
+            platforms.push({
+                x: 50,
+                y: canvas.height * 0.7,
+                baseY: canvas.height * 0.7,
+                width: 800,
+                height: 40,
+                type: 'normal',
+                hasSpike: false,
+                spikeX: 0,
+                isCrumbling: false,
+                crumbleTimer: 0,
+                moveTime: 0
+            });
+        }
+
+        // 키 입력 처리
+        const keys = {};
+        window.addEventListener('keydown', (e) => {
+            if (e.code === 'Space' && !isGameOver) {
+                jump();
+                instructions.style.opacity = 0; // 설명 숨기기
+            }
+        });
+        window.addEventListener('touchstart', (e) => {
+            if (!isGameOver) {
+                jump();
+                instructions.style.opacity = 0;
+            }
+        });
+
+        function jump() {
+            if (player.jumpsLeft > 0) {
+                player.velocityY = player.jumpPower;
+                player.jumpsLeft--;
+                // 파티클 생성 효과 추가 가능
+            }
+        }
+
+        // 색상 보간 함수 (부드러운 하늘 변화)
+        function lerpColor(c1, c2, t) {
+            return {
+                r: Math.round(c1.r + (c2.r - c1.r) * t),
+                g: Math.round(c1.g + (c2.g - c1.g) * t),
+                b: Math.round(c1.b + (c2.b - c1.b) * t)
+            };
+        }
+
+        function drawSky() {
+            // 점수를 기반으로 사이클 진행 (4000점마다 1사이클)
+            const cycleLength = 4000;
+            const progress = (score % cycleLength) / cycleLength;
+            const phase = progress * skyColors.length;
+            const currentPhase = Math.floor(phase);
+            const nextPhase = (currentPhase + 1) % skyColors.length;
+            const t = phase - currentPhase; // 0 ~ 1 사이 보간 값
+
+            const topColor = lerpColor(skyColors[currentPhase].top, skyColors[nextPhase].top, t);
+            const bottomColor = lerpColor(skyColors[currentPhase].bottom, skyColors[nextPhase].bottom, t);
+
+            const gradient = ctx.createLinearGradient(0, 0, 0, canvas.height);
+            gradient.addColorStop(0, `rgb(${topColor.r}, ${topColor.g}, ${topColor.b})`);
+            gradient.addColorStop(1, `rgb(${bottomColor.r}, ${bottomColor.g}, ${bottomColor.b})`);
+
+            ctx.fillStyle = gradient;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // 밤/새벽 시간에 별 그리기
+            if (currentPhase === 2 || currentPhase === 3) {
+                drawStars(t, currentPhase);
+            }
+        }
+
+        // 별 그리기 로직
+        const stars = Array.from({length: 100}).map(() => ({
+            x: Math.random() * window.innerWidth,
+            y: Math.random() * (window.innerHeight / 2),
+            size: Math.random() * 2 + 1,
+            opacity: Math.random()
+        }));
+
+        function drawStars(t, phase) {
+            let alpha = 1;
+            if (phase === 2 && t < 0.3) alpha = t / 0.3; // 밤 시작 시 서서히 나타남
+            if (phase === 3 && t > 0.7) alpha = 1 - ((t - 0.7) / 0.3); // 새벽 끝날 때 서서히 사라짐
+            
+            ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
+            stars.forEach(star => {
+                ctx.beginPath();
+                ctx.arc(star.x, star.y, star.size, 0, Math.PI * 2);
+                ctx.fill();
+            });
+        }
+
+        function update() {
+            if (isGameOver) return;
+
+            // 속도 및 점수 증가 로직 (시간에 비례)
+            score += 1;
+            speedMultiplier = 1 + (score / 3000); // 서서히 배율 증가
+            currentSpeed = baseSpeed * speedMultiplier;
+            
+            scoreEl.innerText = `점수: ${score}`;
+            speedEl.innerText = `속도: ${speedMultiplier.toFixed(2)}x`;
+
+            // 플레이어 물리 엔진 적용
+            player.velocityY += player.gravity;
+            player.y += player.velocityY;
+
+            // 발판 생성 및 이동 로직
+            let lastPlatform = platforms[platforms.length - 1];
+            
+            // 새 발판 생성 조건
+            if (lastPlatform.x + lastPlatform.width < canvas.width) {
+                // 속도가 빠를수록 발판 간격(Gap)도 넓어지지만 한계치를 둠
+                const maxGap = Math.min(300 + (currentSpeed * 10), 500); 
+                const minGap = 100 + (currentSpeed * 5);
+                const gap = Math.random() * (maxGap - minGap) + minGap;
+                
+                const width = Math.random() * 150 + 100; // 발판 너비 (100~250)
+                
+                // 이전 발판 높이를 기준으로 도달 가능한 높이 계산
+                const maxJumpHeight = 150; 
+                let newY = lastPlatform.y + (Math.random() * maxJumpHeight * 2 - maxJumpHeight);
+                // 화면 밖으로 나가지 않도록 조정
+                newY = Math.max(canvas.height * 0.3, Math.min(newY, canvas.height * 0.85));
+
+                // 장애물 타입 결정
+                const rand = Math.random();
+                let type = 'normal';
+                // 초반(점수 500 미만)에는 일반 발판만 나오게 하여 난이도 조절
+                if (score > 500) {
+                    if (rand < 0.2) type = 'moving';
+                    else if (rand < 0.4) type = 'crumbling';
+                }
+
+                // 가시 함정 생성 (일반 발판 중 일부)
+                const hasSpike = (type === 'normal' && score > 800 && Math.random() < 0.3); 
+                const spikeX = hasSpike ? (Math.random() * (width - 40) + 20) : 0; 
+
+                platforms.push({
+                    x: canvas.width + gap,
+                    y: newY,
+                    baseY: newY, // 움직이는 발판 기준 Y
+                    width: width,
+                    height: Math.max(40, canvas.height - newY), // 바닥까지 이어지는 기둥 모양
+                    type: type,
+                    hasSpike: hasSpike,
+                    spikeX: spikeX,
+                    isCrumbling: false,
+                    crumbleTimer: 0,
+                    moveTime: Math.random() * Math.PI * 2 // 움직이는 발판 시작 위상
+                });
+            }
+
+            let onGround = false;
+
+            // 발판 순회 및 충돌 체크
+            for (let i = 0; i < platforms.length; i++) {
+                let p = platforms[i];
+                p.x -= currentSpeed; // 속도에 비례해 왼쪽으로 이동
+
+                // 타입별 동작 업데이트
+                if (p.type === 'moving') {
+                    p.moveTime += 0.03 + (currentSpeed * 0.005);
+                    p.y = p.baseY + Math.sin(p.moveTime) * 60; // 위아래로 이동
+                } else if (p.type === 'crumbling' && p.isCrumbling) {
+                    p.crumbleTimer++;
+                    if (p.crumbleTimer > 10) { // 닿은 후 약간의 지연 뒤 추락
+                        p.y += 15;
+                    }
+                }
+
+                // 충돌 검사 (플랫폼 위로 떨어질 때만)
+                if (player.velocityY > 0 &&
+                    player.x < p.x + p.width &&
+                    player.x + player.width > p.x &&
+                    player.y + player.height > p.y &&
+                    player.y + player.height < p.y + player.velocityY + 10) { // 관통 방지
+                    
+                    player.y = p.y - player.height;
+                    player.velocityY = 0;
+                    player.jumpsLeft = 2; // 바닥에 닿으면 2단 점프 초기화
+                    onGround = true;
+
+                    // 부서지는 발판 밟았을 때 트리거
+                    if (p.type === 'crumbling') {
+                        p.isCrumbling = true;
+                    }
+                }
+
+                // 가시(Spike) 충돌 검사
+                if (p.hasSpike) {
+                    const absSpikeX = p.x + p.spikeX;
+                    const spikeY = p.y;
+                    // 가시의 히트박스와 플레이어 충돌 (여유 공간을 두어 억울한 죽음 방지)
+                    if (player.x + player.width > absSpikeX - 12 &&
+                        player.x < absSpikeX + 12 &&
+                        player.y + player.height > spikeY - 18 &&
+                        player.y < spikeY) {
+                        endGame(); // 가시에 닿으면 게임 오버
+                    }
+                }
+            }
+
+            // 화면 왼쪽으로 벗어난 발판 제거 (최적화)
+            platforms = platforms.filter(p => p.x + p.width > 0);
+
+            // 게임 오버 조건 (화면 아래로 추락)
+            if (player.y > canvas.height) {
+                endGame();
+            }
+        }
+
+        function draw() {
+            // 배경(하늘) 그리기
+            drawSky();
+
+            // 발판 그리기
+            platforms.forEach(p => {
+                if (p.type === 'crumbling') {
+                    // 부서지는 발판 (경고색/흔들림 효과)
+                    const offsetX = (p.isCrumbling && p.crumbleTimer < 10) ? (Math.random() * 4 - 2) : 0;
+                    ctx.fillStyle = p.isCrumbling ? '#c0392b' : '#d35400';
+                    ctx.fillRect(p.x + offsetX, p.y, p.width, p.height);
+                    ctx.fillStyle = '#e67e22';
+                    ctx.fillRect(p.x + offsetX, p.y, p.width, 10);
+                    // 금 간 텍스처
+                    ctx.strokeStyle = '#000';
+                    ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    ctx.moveTo(p.x + offsetX + p.width * 0.3, p.y);
+                    ctx.lineTo(p.x + offsetX + p.width * 0.4, p.y + 15);
+                    ctx.lineTo(p.x + offsetX + p.width * 0.6, p.y + p.height);
+                    ctx.stroke();
+                } else if (p.type === 'moving') {
+                    // 움직이는 발판 (보라색 네온풍)
+                    ctx.fillStyle = '#4a235a'; 
+                    ctx.fillRect(p.x, p.y, p.width, p.height);
+                    ctx.fillStyle = '#9b59b6';
+                    ctx.fillRect(p.x, p.y, p.width, 10);
+                } else {
+                    // 일반 발판
+                    ctx.fillStyle = '#34495e'; 
+                    ctx.fillRect(p.x, p.y, p.width, p.height);
+                    ctx.fillStyle = '#1abc9c';
+                    ctx.fillRect(p.x, p.y, p.width, 10);
+                }
+
+                // 가시 그리기
+                if (p.hasSpike) {
+                    const absSpikeX = p.x + p.spikeX;
+                    ctx.fillStyle = '#e74c3c'; // 빨간색 가시
+                    ctx.beginPath();
+                    ctx.moveTo(absSpikeX, p.y - 25); // 꼭대기
+                    ctx.lineTo(absSpikeX - 15, p.y); // 왼쪽 밑
+                    ctx.lineTo(absSpikeX + 15, p.y); // 오른쪽 밑
+                    ctx.fill();
+                    
+                    // 가시 하이라이트 (입체감)
+                    ctx.fillStyle = '#c0392b';
+                    ctx.beginPath();
+                    ctx.moveTo(absSpikeX, p.y - 25);
+                    ctx.lineTo(absSpikeX, p.y);
+                    ctx.lineTo(absSpikeX + 15, p.y);
+                    ctx.fill();
+                }
+            });
+
+            // 플레이어 그리기 (네온 효과)
+            ctx.shadowBlur = 15;
+            ctx.shadowColor = player.color;
+            ctx.fillStyle = player.color;
+            ctx.fillRect(player.x, player.y, player.width, player.height);
+            ctx.shadowBlur = 0; // 섀도우 초기화
+
+            // 플레이어 눈 그리기 (귀엽게)
+            ctx.fillStyle = '#000';
+            ctx.fillRect(player.x + 25, player.y + 10, 5, 5);
+            ctx.fillRect(player.x + 25, player.y + 20, 5, 5);
+        }
+
+        function gameLoop() {
+            update();
+            draw();
+            if (!isGameOver) {
+                animationId = requestAnimationFrame(gameLoop);
+            }
+        }
+
+        function endGame() {
+            isGameOver = true;
+            cancelAnimationFrame(animationId);
+            gameOverScreen.style.display = 'block';
+            finalScoreEl.innerText = `최종 점수: ${score}`;
+        }
+
+        function resetGame() {
+            isGameOver = false;
+            score = 0;
+            currentSpeed = baseSpeed;
+            player.y = canvas.height / 2;
+            player.velocityY = 0;
+            player.jumpsLeft = 2;
+            initPlatforms();
+            gameOverScreen.style.display = 'none';
+            instructions.style.opacity = 1;
+            gameLoop();
+        }
+
+        // 게임 초기화 및 시작
+        initPlatforms();
+        gameLoop();
+    </script>
+</body>
+</html>
